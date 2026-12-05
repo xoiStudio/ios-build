@@ -65,13 +65,16 @@ jobs:
 
       - name: pod install
         working-directory: xcode/${{ inputs.xcode_dir || '.' }}
-        run: pod install --repo-update
+        # App không quảng cáo (Kids, NoAds) không có Podfile ⇒ không có .xcworkspace, build thẳng từ .xcodeproj.
+        run: |
+          if [ -f Podfile ]; then pod install --repo-update; else echo "Không có Podfile — bỏ qua pod install"; fi
 
       - name: Build không ký (chưa có API key)
         if: env.HAS_KEY != 'true'
         working-directory: xcode/${{ inputs.xcode_dir || '.' }}
         run: |
-          xcodebuild -workspace "$WORKSPACE" -scheme "$SCHEME" \
+          if [ -d "$WORKSPACE" ]; then SRC=(-workspace "$WORKSPACE"); else SRC=(-project "$(ls -d *.xcodeproj | head -1)"); fi
+          xcodebuild "${SRC[@]}" -scheme "$SCHEME" \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO build | tail -200
 
@@ -95,7 +98,8 @@ jobs:
             --certificate-key=@file:"$RUNNER_TEMP/cert_key" --create
           keychain add-certificates
           xcode-project use-profiles
-          xcode-project build-ipa --workspace "$WORKSPACE" --scheme "$SCHEME"
+          if [ -d "$WORKSPACE" ]; then SRC=(--workspace "$WORKSPACE"); else SRC=(--project "$(ls -d *.xcodeproj | head -1)"); fi
+          xcode-project build-ipa "${SRC[@]}" --scheme "$SCHEME"
           IPA=$(ls "$PWD"/build/ios/ipa/*.ipa)
           app-store-connect publish --path "$IPA"
 

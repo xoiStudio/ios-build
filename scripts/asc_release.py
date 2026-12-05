@@ -194,10 +194,14 @@ def main():
     step("tên + tên phụ + privacy", info_loc)
 
     def category():
-        call("PATCH", f"/v1/appInfos/{iid}", {"data": {"type": "appInfos", "id": iid, "relationships": {
-            "primaryCategory": rel("appCategories", "GAMES"),
-            "primarySubcategoryOne": rel("appCategories", spec.get("subcategory", "GAMES_PUZZLE")),
-            "secondaryCategory": rel("appCategories", spec.get("secondary_category", "ENTERTAINMENT"))}}})
+        # primary_category (mặc định GAMES — game cũ giữ nguyên); danh mục khác (vd EDUCATION cho app trẻ em) không có
+        # danh mục con ⇒ không gửi primarySubcategoryOne.
+        primary = spec.get("primary_category", "GAMES")
+        rels = {"primaryCategory": rel("appCategories", primary),
+                "secondaryCategory": rel("appCategories", spec.get("secondary_category", "ENTERTAINMENT"))}
+        if primary == "GAMES":
+            rels["primarySubcategoryOne"] = rel("appCategories", spec.get("subcategory", "GAMES_PUZZLE"))
+        call("PATCH", f"/v1/appInfos/{iid}", {"data": {"type": "appInfos", "id": iid, "relationships": rels}})
     step("danh mục", category)
 
     def age():
@@ -211,11 +215,13 @@ def main():
             if k in enums:
                 attrs[k] = "NONE"
             elif k == "advertising":
-                attrs[k] = True          # game có quảng cáo
+                attrs[k] = bool(spec.get("advertising", True))   # game có quảng cáo; app trẻ em không QC đặt false
             elif isinstance(v, bool) or (v is None and k in ("gambling", "unrestrictedWebAccess", "lootBox",
                                                                 "messagingAndChat", "userGeneratedContent", "parentalControls",
                                                                 "ageAssurance", "healthOrWellnessTopics")):
                 attrs[k] = False
+        if spec.get("kids_age_band"):   # Kids Category: FIVE_AND_UNDER | SIX_TO_EIGHT | NINE_TO_ELEVEN
+            attrs["kidsAgeBand"] = spec["kids_age_band"]
         # Apple thêm câu hỏi mới theo thời gian (vd. socialMedia 2026) ⇒ báo thiếu thuộc tính nào thì điền "không" rồi thử lại.
         for _ in range(12):
             try:
@@ -246,21 +252,25 @@ def main():
                           "relationships": {"appPricePoint": rel("appPricePoints", p0["id"])}}]})
     step("giá miễn phí", price_free)
 
+    # China mainland: app mới mở CHN thì gửi duyệt bị chặn 409 "...compliance.form.SECURITYASF395E...NEW_APP_SUBMISSION_BLOCK"
+    # (Security Assessment + giấy phép game Trung Quốc) ⇒ app mới không mở CHN.
+    app_territories = [t for t in territories if t != "CHN"]
+
     def availability():
         try:
             call("POST", "/v2/appAvailabilities", {"data": {"type": "appAvailabilities",
                  "attributes": {"availableInNewTerritories": True},
                  "relationships": {"app": rel("apps", app_id), "territoryAvailabilities": {"data": [
-                     {"type": "territoryAvailabilities", "id": f"${{t{i}}}"} for i in range(len(territories))]}}},
+                     {"type": "territoryAvailabilities", "id": f"${{t{i}}}"} for i in range(len(app_territories))]}}},
                  "included": [{"type": "territoryAvailabilities", "id": f"${{t{i}}}", "attributes": {"available": True},
-                               "relationships": {"territory": rel("territories", t)}} for i, t in enumerate(territories)]},
+                               "relationships": {"territory": rel("territories", t)}} for i, t in enumerate(app_territories)]},
                  quiet=True)
         except RuntimeError as e:
             if "409" in str(e):
                 print("  (đã có, giữ nguyên)")
             else:
                 raise
-    step(f"mở {len(territories)} quốc gia", availability)
+    step(f"mở {len(app_territories)} quốc gia (trừ China mainland)", availability)
 
     def screenshots(folder="screenshots", display="APP_IPHONE_67"):
         shots = sorted(f for f in os.listdir(os.path.join(d, folder)) if f.lower().endswith(".png"))
@@ -436,6 +446,19 @@ def main():
                 except RuntimeError as e:
                     if "already" in str(e).lower():
                         continue
+                    if "MUST_BE_SUBMITTED_ON_VERSION" in str(e):
+                        # IAP ĐẦU TIÊN của app (mỗi loại) không gửi riêng được: phải là một item trong CÙNG đợt
+                        # reviewSubmission với phiên bản (quan hệ inAppPurchaseVersion). Đo được 2026-12-05 (Duckling Rush).
+                        try:
+                            ver = get(f"/v2/inAppPurchases/{iap_id}/versions")["data"][0]["id"]
+                            call("POST", "/v1/reviewSubmissionItems", {"data": {"type": "reviewSubmissionItems", "relationships": {
+                                "reviewSubmission": rel("reviewSubmissions", sub["id"]),
+                                "inAppPurchaseVersion": rel("inAppPurchaseVersions", ver)}}}, quiet=True)
+                            print(f"  + IAP {iap_id} (item của đợt gửi)")
+                            continue
+                        except RuntimeError as e2:
+                            e = RuntimeError(f"{e} | thêm item inAppPurchaseVersion hỏng: {e2} — làm tay qua /iris trong trang ASC "
+                                             "(pattern hub 'them IAP vao dot gui nhap bang API')")
                     state = get(f"/v2/inAppPurchases/{iap_id}")["data"]["attributes"].get("state")
                     fails.append(f"IAP {iap_id} ({state}): {str(e)[:900]}")
             if fails:
