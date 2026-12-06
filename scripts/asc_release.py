@@ -177,6 +177,10 @@ def main():
         attrs = {k: spec[s] for k, s in (("description", "description"), ("keywords", "keywords"),
                                          ("promotionalText", "promotional_text"), ("supportUrl", "support_url"),
                                          ("marketingUrl", "marketing_url")) if spec.get(s)}
+        # Bản cập nhật (app đã có bản live) bắt buộc có "What's New"; bản đầu tiên Apple từ chối trường này.
+        if spec.get("whats_new") and any(v["attributes"]["appStoreState"] in ("READY_FOR_SALE", "READY_FOR_DISTRIBUTION")
+                                         for v in vers):
+            attrs["whatsNew"] = spec["whats_new"]
         call("PATCH", f"/v1/appStoreVersionLocalizations/{vloc['id']}",
              {"data": {"type": "appStoreVersionLocalizations", "id": vloc["id"], "attributes": attrs}})
     step("mô tả + từ khoá", version_loc)
@@ -218,7 +222,8 @@ def main():
                 attrs[k] = bool(spec.get("advertising", True))   # game có quảng cáo; app trẻ em không QC đặt false
             elif isinstance(v, bool) or (v is None and k in ("gambling", "unrestrictedWebAccess", "lootBox",
                                                                 "messagingAndChat", "userGeneratedContent", "parentalControls",
-                                                                "ageAssurance", "healthOrWellnessTopics")):
+                                                                "ageAssurance", "healthOrWellnessTopics",
+                                                                "datingAndRelationships", "sharedLocation")):
                 attrs[k] = False
         if spec.get("kids_age_band"):   # Kids Category: FIVE_AND_UNDER | SIX_TO_EIGHT | NINE_TO_ELEVEN
             attrs["kidsAgeBand"] = spec["kids_age_band"]
