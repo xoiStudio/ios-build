@@ -178,8 +178,8 @@ def main():
                                          ("promotionalText", "promotional_text"), ("supportUrl", "support_url"),
                                          ("marketingUrl", "marketing_url")) if spec.get(s)}
         # Bản cập nhật (app đã có bản live) bắt buộc có "What's New"; bản đầu tiên Apple từ chối trường này.
-        if spec.get("whats_new") and any(v["attributes"]["appStoreState"] in ("READY_FOR_SALE", "READY_FOR_DISTRIBUTION")
-                                         for v in vers):
+        # Điều kiện theo trạng thái (READY_FOR_SALE...) hụt với Marble Rush 1.5 ⇒ dùng: app có phiên bản nào KHÁC bản đang soạn.
+        if spec.get("whats_new") and any(v["id"] != vid for v in vers):
             attrs["whatsNew"] = spec["whats_new"]
         call("PATCH", f"/v1/appStoreVersionLocalizations/{vloc['id']}",
              {"data": {"type": "appStoreVersionLocalizations", "id": vloc["id"], "attributes": attrs}})
