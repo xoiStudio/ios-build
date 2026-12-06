@@ -182,7 +182,14 @@ def main():
         if spec.get("whats_new") and any(v["id"] != vid for v in vers):
             attrs["whatsNew"] = spec["whats_new"]
         print("  phiên bản:", [(v["attributes"].get("versionString"), v["attributes"].get("appStoreState")) for v in vers],
-              "| whatsNew:", "có" if "whatsNew" in attrs else "không")
+              "| whatsNew:", "có" if "whatsNew" in attrs else "không",
+              "| ngôn ngữ:", [(l["attributes"]["locale"], l["id"][:8]) for l in locs])
+        # Apple đòi whatsNew ở MỌI ngôn ngữ của phiên bản (vd app có ngôn ngữ chính khác en-US) ⇒ điền cùng nội dung.
+        if "whatsNew" in attrs:
+            for l in locs:
+                if l["id"] != vloc["id"] and not l["attributes"].get("whatsNew"):
+                    call("PATCH", f"/v1/appStoreVersionLocalizations/{l['id']}", {"data": {
+                        "type": "appStoreVersionLocalizations", "id": l["id"], "attributes": {"whatsNew": attrs["whatsNew"]}}})
         call("PATCH", f"/v1/appStoreVersionLocalizations/{vloc['id']}",
              {"data": {"type": "appStoreVersionLocalizations", "id": vloc["id"], "attributes": attrs}})
     step("mô tả + từ khoá", version_loc)
