@@ -181,6 +181,8 @@ def main():
         # Điều kiện theo trạng thái (READY_FOR_SALE...) hụt với Marble Rush 1.5 ⇒ dùng: app có phiên bản nào KHÁC bản đang soạn.
         if spec.get("whats_new") and any(v["id"] != vid for v in vers):
             attrs["whatsNew"] = spec["whats_new"]
+        print("  phiên bản:", [(v["attributes"].get("versionString"), v["attributes"].get("appStoreState")) for v in vers],
+              "| whatsNew:", "có" if "whatsNew" in attrs else "không")
         call("PATCH", f"/v1/appStoreVersionLocalizations/{vloc['id']}",
              {"data": {"type": "appStoreVersionLocalizations", "id": vloc["id"], "attributes": attrs}})
     step("mô tả + từ khoá", version_loc)
