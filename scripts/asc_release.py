@@ -280,10 +280,17 @@ def main():
                                "relationships": {"territory": rel("territories", t)}} for i, t in enumerate(app_territories)]},
                  quiet=True)
         except RuntimeError as e:
-            if "409" in str(e):
-                print("  (đã có, giữ nguyên)")
-            else:
+            if "409" not in str(e):
                 raise
+            # App tạo từ trước (còn mở China mainland) -> Apple chặn gửi duyệt bằng form PPM chỉ áp cho CHN
+            # (SECURITY / AIGENERATE ... NEW_APP_SUBMISSION_BLOCK). Tắt riêng CHN, giữ nguyên các nước khác.
+            avail = get(f"/v1/apps/{app_id}/appAvailabilityV2")["data"]["id"]
+            tas = all_pages(f"/v2/appAvailabilities/{avail}/territoryAvailabilities", include="territory")
+            chn = [t for t in tas if t["relationships"]["territory"]["data"]["id"] == "CHN" and t["attributes"].get("available")]
+            for t in chn:
+                call("PATCH", f"/v1/territoryAvailabilities/{t['id']}", {"data": {"type": "territoryAvailabilities",
+                     "id": t["id"], "attributes": {"available": False}}})
+            print(f"  (đã có, giữ nguyên{'; tắt China mainland' if chn else ''})")
     step(f"mở {len(app_territories)} quốc gia (trừ China mainland)", availability)
 
     def screenshots(folder="screenshots", display="APP_IPHONE_67"):
