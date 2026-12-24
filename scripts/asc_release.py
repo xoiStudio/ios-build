@@ -226,7 +226,7 @@ def main():
         attrs = {}
         for k, v in decl["attributes"].items():
             if k in enums:
-                attrs[k] = "NONE"
+                attrs[k] = (spec.get("age_rating") or {}).get(k, "NONE")   # ghi đè từ appstore.json: {"age_rating": {"violenceCartoonOrFantasy": "INFREQUENT_OR_MILD"}}
             elif k == "advertising":
                 attrs[k] = bool(spec.get("advertising", True))   # game có quảng cáo; app trẻ em không QC đặt false
             elif isinstance(v, bool) or (v is None and k in ("gambling", "unrestrictedWebAccess", "lootBox",
