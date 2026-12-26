@@ -213,7 +213,14 @@ def main():
         rels = {"primaryCategory": rel("appCategories", primary),
                 "secondaryCategory": rel("appCategories", spec.get("secondary_category", "ENTERTAINMENT"))}
         if primary == "GAMES":
-            rels["primarySubcategoryOne"] = rel("appCategories", spec.get("subcategory", "GAMES_PUZZLE"))
+            want = spec.get("subcategory", "GAMES_PUZZLE")
+            cur = {}
+            for k in ("primarySubcategoryOne", "primarySubcategoryTwo"):
+                cur[k] = (get(f"/v1/appInfos/{iid}/{k}").get("data") or {}).get("id")
+            print(f"  danh mục con đang có: {cur}")
+            # Đã nằm ở ô Hai mà gửi lại vào ô Một ⇒ 409 "may not select the same category twice" (Marble Rush 2026-12-26).
+            if want not in cur.values():
+                rels["primarySubcategoryOne"] = rel("appCategories", want)
         call("PATCH", f"/v1/appInfos/{iid}", {"data": {"type": "appInfos", "id": iid, "relationships": rels}})
     step("danh mục", category)
 
