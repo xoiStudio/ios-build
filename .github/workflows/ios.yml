@@ -118,6 +118,11 @@ jobs:
           if [ "${{ inputs.publish }}" = "false" ]; then echo "Build thử — không tải lên."; exit 0; fi
           app-store-connect publish --path "$IPA"
 
+      - name: Lỗi build — in các dòng error của xcodebuild
+        if: failure() && env.HAS_KEY == 'true'
+        run: |
+          grep -hE -A3 "error:|error :|^ld: |Undefined symbol|\*\* ARCHIVE FAILED|build commands failed|Command .* failed" /tmp/xcodebuild_logs/*.log | cut -c1-600 | tail -150 || true
+
       - name: Xoá khoá
         if: always()
         run: rm -rf ~/.appstoreconnect "$RUNNER_TEMP/cert_key"
