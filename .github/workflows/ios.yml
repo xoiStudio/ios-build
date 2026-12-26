@@ -34,12 +34,18 @@ on:
         description: "Scheme Xcode (Unity-iPhone | App)"
         required: false
         default: "Unity-iPhone"
+      publish:
+        description: "false = build thử: ký IPA, kiểm SDK, KHÔNG tải lên App Store Connect"
+        required: false
+        default: "true"
 
 run-name: "iOS ${{ inputs.bundle_id }} · ${{ inputs.tag }}"
 
 jobs:
   build:
-    runs-on: macos-15
+    # Apple (ITMS-90725): từ 4/2027 phải build bằng iOS 27 SDK. Xcode 27 chỉ có trên image `xcode-27`
+    # (macOS 27, GA 2026-10-15) — macos-15 / macos-26 dừng ở Xcode 26.x.
+    runs-on: xcode-27
     timeout-minutes: 90
     env:
       TEAM_ID: 3VBMH5K7LL
@@ -60,7 +66,9 @@ jobs:
 
       - name: Chọn Xcode mới nhất
         run: |
-          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          # Bỏ symlink (27.3.app trỏ tới bản RC) và bản beta / Release Candidate.
+          XCODE=$(find /Applications -maxdepth 1 -type d -name 'Xcode_*.app' | grep -viE 'beta|candidate' | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
           xcodebuild -version
 
       - name: pod install
@@ -101,6 +109,13 @@ jobs:
           if [ -d "$WORKSPACE" ]; then SRC=(--workspace "$WORKSPACE"); else SRC=(--project "$(ls -d *.xcodeproj | head -1)"); fi
           xcode-project build-ipa "${SRC[@]}" --scheme "$SCHEME"
           IPA=$(ls "$PWD"/build/ios/ipa/*.ipa)
+          unzip -q "$IPA" -d "$RUNNER_TEMP/ipa"
+          APP=$(ls -d "$RUNNER_TEMP"/ipa/Payload/*.app)
+          SDK=$(/usr/libexec/PlistBuddy -c "Print :DTSDKName" "$APP/Info.plist")
+          echo "IPA đã ký, SDK = $SDK"
+          codesign --verify --deep --strict "$APP"
+          case "$SDK" in iphoneos2[7-9]*) ;; *) echo "::error::IPA không build bằng iOS 27 SDK ($SDK)"; exit 1 ;; esac
+          if [ "${{ inputs.publish }}" = "false" ]; then echo "Build thử — không tải lên."; exit 0; fi
           app-store-connect publish --path "$IPA"
 
       - name: Xoá khoá
