@@ -77,6 +77,15 @@ jobs:
         run: |
           if [ -f Podfile ]; then pod install --repo-update; else echo "Không có Podfile — bỏ qua pod install"; fi
 
+      - name: Nâng iOS tối thiểu lên 15.0 (Xcode 27 không nhận thấp hơn)
+        working-directory: xcode/${{ inputs.xcode_dir || '.' }}
+        # Pod cũ (Google-Mobile-Ads-SDK, UMP…) còn khai 12.0 ⇒ ARCHIVE FAILED. Game chạy từ iOS 15 trở lên.
+        run: |
+          for f in *.xcodeproj/project.pbxproj Pods/Pods.xcodeproj/project.pbxproj; do
+            [ -f "$f" ] && perl -pi -e 's/(IPHONEOS_DEPLOYMENT_TARGET = "?)(\d+)(\.\d+)*("?;)/$2 < 15 ? "${1}15.0$4" : $&/ge' "$f"
+          done
+          grep -ho 'IPHONEOS_DEPLOYMENT_TARGET = [^;]*' *.xcodeproj/project.pbxproj Pods/Pods.xcodeproj/project.pbxproj 2>/dev/null | sort | uniq -c || true
+
       - name: Build không ký (chưa có API key)
         if: env.HAS_KEY != 'true'
         working-directory: xcode/${{ inputs.xcode_dir || '.' }}
