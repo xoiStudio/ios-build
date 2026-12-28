@@ -150,6 +150,8 @@ def main():
          "include": "preReleaseVersion"}
     if a.build:
         q["filter[version]"] = a.build
+        if spec.get("version"):   # số build lặp lại giữa các phiên bản (2.1.2 build 4 và 2.2.0 build 4) -> phải lọc cả phiên bản
+            q["filter[preReleaseVersion.version]"] = spec["version"]
     builds = get("/v1/builds", **q)
     for _ in range(270 if a.build else 0):
         if builds["data"]:
