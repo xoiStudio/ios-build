@@ -546,7 +546,8 @@ def main():
                 except RuntimeError as e:
                     if "already" in str(e).lower():
                         continue
-                    if "MUST_BE_SUBMITTED_ON_VERSION" in str(e):
+                    # "no pending version": đợt gửi trước bị huỷ (--replace-inflight) kéo IAP ra theo, cũng phải thêm như một item (2026-12-28, FindNumber).
+                    if "MUST_BE_SUBMITTED_ON_VERSION" in str(e) or "no pending version" in str(e):
                         # IAP ĐẦU TIÊN của app (mỗi loại) không gửi riêng được: phải là một item trong CÙNG đợt
                         # reviewSubmission với phiên bản (quan hệ inAppPurchaseVersion). Đo được 2026-12-05 (Duckling Rush).
                         try:
