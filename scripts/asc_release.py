@@ -128,6 +128,18 @@ def main():
         sys.exit("review_notes còn chỗ trống {VIDEO_URL} — điền link video quay trên máy thật rồi mới gửi duyệt.")
     bundle = spec["bundle_id"]
     loc_name = spec.get("locale", "en-US")
+    # "keep": ["age", "category", "availability", "price"] — app đã live thì KHÔNG ghi đè khai báo đang có.
+    # Bước tuổi mặc định đặt mọi câu về NONE/false: Archer Duel đang khai lootBox + bạo lực hoạt hình FREQUENT (12+) sẽ bị xoá.
+    keep = set(spec.get("keep") or [])
+    bad = keep - {"age", "category", "availability", "price"}
+    if bad:
+        sys.exit(f"keep không hiểu: {sorted(bad)}")
+
+    def step_unless_kept(key, name, fn):
+        if key in keep:
+            print(f"== {name}: giữ nguyên (keep)")
+            return
+        step(name, fn)
 
     app = get("/v1/apps", **{"filter[bundleId]": bundle})["data"][0]
     app_id = app["id"]
@@ -206,6 +218,45 @@ def main():
              "attributes": {"name": spec["name"], "subtitle": spec["subtitle"], "privacyPolicyUrl": spec["privacy_url"]}}})
     step("tên + tên phụ + privacy", info_loc)
 
+    def other_locales():
+        """Các ngôn ngữ khác, từ appstore.json: {"locales": {"th": {"subtitle", "description", "keywords",
+        "promotional_text", "whats_new", "name"}}}. Trường nào thiếu thì giữ nguyên trên ASC; ngôn ngữ chưa có thì tạo."""
+        il = {x["attributes"]["locale"]: x for x in get(f"/v1/appInfos/{iid}/appInfoLocalizations")["data"]}
+        vl = {x["attributes"]["locale"]: x for x in locs}
+        update = any(v["id"] != vid for v in vers)
+        for lc, t in spec["locales"].items():
+            head = {k: t[k] for k in ("name", "subtitle") if t.get(k)}
+            if lc in il:
+                if head:
+                    call("PATCH", f"/v1/appInfoLocalizations/{il[lc]['id']}", {"data": {
+                        "type": "appInfoLocalizations", "id": il[lc]["id"], "attributes": head}})
+            else:
+                call("POST", "/v1/appInfoLocalizations", {"data": {"type": "appInfoLocalizations", "attributes": {
+                    "locale": lc, "name": spec["name"], "privacyPolicyUrl": spec["privacy_url"], **head},
+                    "relationships": {"appInfo": rel("appInfos", iid)}}})
+            body = {k: t[f] for k, f in (("description", "description"), ("keywords", "keywords"),
+                                         ("promotionalText", "promotional_text")) if t.get(f)}
+            if update and t.get("whats_new"):
+                body["whatsNew"] = t["whats_new"]
+            if lc not in vl:   # tạo appInfoLocalization có thể tự sinh bản dịch của phiên bản
+                fresh = get(f"/v1/appStoreVersions/{vid}/appStoreVersionLocalizations")["data"]
+                vl.update({x["attributes"]["locale"]: x for x in fresh})
+            if lc in vl:
+                if spec.get("support_url"):   # bản dịch Apple tự sinh KHÔNG có supportUrl -> gửi duyệt 409 ATTRIBUTE.REQUIRED
+                    body["supportUrl"] = spec["support_url"]
+                call("PATCH", f"/v1/appStoreVersionLocalizations/{vl[lc]['id']}", {"data": {
+                    "type": "appStoreVersionLocalizations", "id": vl[lc]["id"], "attributes": body}})
+                sets = get(f"/v1/appStoreVersionLocalizations/{vl[lc]['id']}/appScreenshotSets")["data"]
+                note = f", CÓ {len(sets)} bộ ảnh riêng (không theo ảnh {loc_name})" if sets else ""
+            else:
+                call("POST", "/v1/appStoreVersionLocalizations", {"data": {"type": "appStoreVersionLocalizations",
+                     "attributes": {"locale": lc, "supportUrl": spec.get("support_url"), **body},
+                     "relationships": {"appStoreVersion": rel("appStoreVersions", vid)}}})
+                note = " (mới)"
+            print(f"  + {lc}: {', '.join([*head, *body])}{note}")
+    if spec.get("locales"):
+        step(f"{len(spec['locales'])} ngôn ngữ khác", other_locales)
+
     def category():
         # primary_category (mặc định GAMES — game cũ giữ nguyên); danh mục khác (vd EDUCATION cho app trẻ em) không có
         # danh mục con ⇒ không gửi primarySubcategoryOne.
@@ -222,7 +273,7 @@ def main():
             if want not in cur.values():
                 rels["primarySubcategoryOne"] = rel("appCategories", want)
         call("PATCH", f"/v1/appInfos/{iid}", {"data": {"type": "appInfos", "id": iid, "relationships": rels}})
-    step("danh mục", category)
+    step_unless_kept("category", "danh mục", category)
 
     def age():
         decl = get(f"/v1/appInfos/{iid}/ageRatingDeclaration")["data"]
@@ -240,7 +291,7 @@ def main():
                                                                 "messagingAndChat", "userGeneratedContent", "parentalControls",
                                                                 "ageAssurance", "healthOrWellnessTopics",
                                                                 "datingAndRelationships", "sharedLocation")):
-                attrs[k] = False
+                attrs[k] = (spec.get("age_rating") or {}).get(k) is True   # vd. "lootBox": true cho game bán hộp ngẫu nhiên
         if spec.get("kids_age_band"):   # Kids Category: FIVE_AND_UNDER | SIX_TO_EIGHT | NINE_TO_ELEVEN
             attrs["kidsAgeBand"] = spec["kids_age_band"]
         # Apple thêm câu hỏi mới theo thời gian (vd. socialMedia 2026) ⇒ báo thiếu thuộc tính nào thì điền "không" rồi thử lại.
@@ -256,10 +307,17 @@ def main():
                 attrs[m.group(1)] = "NONE" if m.group(1) in enums else False
                 print(f"  + {m.group(1)}={attrs[m.group(1)]}")
         raise RuntimeError("phân loại tuổi: quá nhiều thuộc tính thiếu")
-    step("phân loại tuổi", age)
+    step_unless_kept("age", "phân loại tuổi", age)
 
-    step("quyền nội dung", lambda: call("PATCH", f"/v1/apps/{app_id}", {"data": {"type": "apps", "id": app_id, "attributes": {
-        "contentRightsDeclaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT"}}}))
+    def content_rights():
+        # App đã live thì Apple khoá trường này theo trạng thái (409 INVALID_STATE, Last Tower 1.1.0) ⇒ khai rồi thì giữ.
+        cur = app["attributes"].get("contentRightsDeclaration")
+        if cur:
+            print(f"  (đã khai {cur}, giữ nguyên)")
+            return
+        call("PATCH", f"/v1/apps/{app_id}", {"data": {"type": "apps", "id": app_id, "attributes": {
+            "contentRightsDeclaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT"}}})
+    step("quyền nội dung", content_rights)
 
     territories = [t["id"] for t in all_pages("/v1/territories")]
 
@@ -271,20 +329,20 @@ def main():
             "manualPrices": {"data": [{"type": "appPrices", "id": "${p0}"}]}}},
             "included": [{"type": "appPrices", "id": "${p0}", "attributes": {"startDate": None},
                           "relationships": {"appPricePoint": rel("appPricePoints", p0["id"])}}]})
-    step("giá miễn phí", price_free)
+    step_unless_kept("price", "giá miễn phí", price_free)
 
     # China mainland: app mới mở CHN thì gửi duyệt bị chặn 409 "...compliance.form.SECURITYASF395E...NEW_APP_SUBMISSION_BLOCK"
     # (Security Assessment + giấy phép game Trung Quốc) ⇒ app mới không mở CHN.
     app_territories = [t for t in territories if t != "CHN"]
 
     def availability():
-        try:
+        try:   # app mới: phải khai ĐỦ mọi nước (CHN = false), thiếu một nước là 409
             call("POST", "/v2/appAvailabilities", {"data": {"type": "appAvailabilities",
                  "attributes": {"availableInNewTerritories": True},
                  "relationships": {"app": rel("apps", app_id), "territoryAvailabilities": {"data": [
-                     {"type": "territoryAvailabilities", "id": f"${{t{i}}}"} for i in range(len(app_territories))]}}},
-                 "included": [{"type": "territoryAvailabilities", "id": f"${{t{i}}}", "attributes": {"available": True},
-                               "relationships": {"territory": rel("territories", t)}} for i, t in enumerate(app_territories)]},
+                     {"type": "territoryAvailabilities", "id": f"${{t{i}}}"} for i in range(len(territories))]}}},
+                 "included": [{"type": "territoryAvailabilities", "id": f"${{t{i}}}", "attributes": {"available": t != "CHN"},
+                               "relationships": {"territory": rel("territories", t)}} for i, t in enumerate(territories)]},
                  quiet=True)
         except RuntimeError as e:
             if "409" not in str(e):
@@ -298,7 +356,7 @@ def main():
                 call("PATCH", f"/v1/territoryAvailabilities/{t['id']}", {"data": {"type": "territoryAvailabilities",
                      "id": t["id"], "attributes": {"available": False}}})
             print(f"  (đã có, giữ nguyên{'; tắt China mainland' if chn else ''})")
-    step(f"mở {len(app_territories)} quốc gia (trừ China mainland)", availability)
+    step_unless_kept("availability", f"mở {len(app_territories)} quốc gia (trừ China mainland)", availability)
 
     def screenshots(folder="screenshots", display="APP_IPHONE_67"):
         shots = sorted(f for f in os.listdir(os.path.join(d, folder)) if f.lower().endswith(".png"))
@@ -400,6 +458,18 @@ def main():
                 call("POST", "/v1/inAppPurchaseLocalizations", {"data": {"type": "inAppPurchaseLocalizations", "attributes": {
                     "locale": loc_name, "name": it["display_name"], "description": it["description"]},
                     "relationships": {"inAppPurchaseV2": rel("inAppPurchases", iap_id)}}})
+            elif it.get("update_text"):   # sửa chữ của IAP đã có: chỉ khi appstore.json nói rõ
+                l = next(l for l in locs_ if l["attributes"]["locale"] == loc_name)
+                now = {"name": l["attributes"].get("name"), "description": l["attributes"].get("description")}
+                want = {"name": it["display_name"], "description": it["description"]}
+                print(f"    đang ghi: {now} · trạng thái {iap_state[iap_id]}/{l['attributes'].get('state')}")
+                if now != want:
+                    call("PATCH", f"/v1/inAppPurchaseLocalizations/{l['id']}", {"data": {
+                        "type": "inAppPurchaseLocalizations", "id": l["id"], "attributes": want}})
+                    iap_state[iap_id] = get(f"/v2/inAppPurchases/{iap_id}")["data"]["attributes"].get("state")
+                    print(f"    -> {want} · trạng thái {iap_state[iap_id]}")
+            if it.get("keep_price"):
+                continue
             try:
                 pts = all_pages(f"/v2/inAppPurchases/{iap_id}/pricePoints", **{"filter[territory]": "USA"})
                 pp = next(p for p in pts if abs(float(p["attributes"]["customerPrice"]) - float(it["price"])) < 0.001)
