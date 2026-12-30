@@ -14,9 +14,33 @@ import plistlib
 import re
 import subprocess
 import sys
+import threading
 import time
 
 STORE = "CapacitorStorage."
+START, NOTES = time.time(), []
+
+
+def say(text):
+    """In ra, và chép tiến độ vào ghi chú của Release nguồn: runner mất kết nối là mất sạch log, chỉ còn chỗ này biết nó dừng ở đâu."""
+    print(text, flush=True)
+    tag, repo = os.environ.get("TAG"), os.environ.get("GITHUB_REPOSITORY")
+    if not (tag and repo and os.environ.get("GH_TOKEN")):
+        return
+    NOTES.append("%4d giây · tải %.1f · %s" % (time.time() - START, os.getloadavg()[0], text.strip()))
+    try:
+        subprocess.run(["gh", "release", "edit", tag, "--repo", repo, "--notes", "\n".join(NOTES)], capture_output=True, timeout=40)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def calm(stop):
+    """Máy ảo trên CI vẽ WebGL bằng CPU: game chiếm hết máy là runner mất kết nối. Đẩy game và WebKit xuống ưu tiên nền suốt lúc chạy."""
+    while not stop.wait(3):
+        got = subprocess.run(["pgrep", "-f", "WebKit.WebContent|WebKit.GPU|/App.app/App"], capture_output=True, text=True).stdout.split()
+        for pid in got:
+            subprocess.run(["sudo", "-n", "taskpolicy", "-b", "-p", pid], capture_output=True)
+            subprocess.run(["sudo", "-n", "renice", "20", "-p", pid], capture_output=True)
 
 
 def info(app):
@@ -53,7 +77,7 @@ def sim(*args, check=True, limit=600):
     except subprocess.TimeoutExpired:
         code, out, err = 1, "", "quá %d giây" % limit
     if time.time() - t > 20:
-        print("   simctl %s: %d giây" % (args[0], time.time() - t), flush=True)
+        say("   simctl %s: %d giây" % (args[0], time.time() - t))
     if check and code:
         raise RuntimeError("simctl %s: %s" % (" ".join(args), err))
     return out.strip()
@@ -87,16 +111,19 @@ def alive(udid, bundle):
 def run(app, bundle, seed, out):
     """Mỗi máy ảo một lượt; hỏng ở máy này vẫn thử máy kia, và luôn tắt máy ảo (để chạy là job CI treo ở khâu đóng)."""
     os.makedirs(out, exist_ok=True)
-    bad = []
+    bad, stop = [], threading.Event()
+    subprocess.run(["killall", "xcodebuild", "XCBBuildService", "SWBBuildService", "SourceKitService"], capture_output=True)
+    threading.Thread(target=calm, args=(stop,), daemon=True).start()
     for kind in ("iPhone", "iPad"):
         try:
             got = one(kind, app, bundle, seed, out)
-            print("   " + ("; ".join(got) or "đạt"), flush=True)
+            say("   " + ("; ".join(got) or "đạt"))
             bad += got
         except RuntimeError as e:
             bad.append("%s: %s" % (kind, e))
         finally:
             sim("shutdown", "all", check=False)
+    stop.set()
     subprocess.run(["killall", "Simulator", "com.apple.CoreSimulator.CoreSimulatorService"], capture_output=True)
     return bad
 
@@ -104,9 +131,10 @@ def run(app, bundle, seed, out):
 def one(kind, app, bundle, seed, out):
     bad = []
     udid, name, runtime = pick(kind)
-    print("== %s, %s" % (name, runtime), flush=True)
+    say("== %s, %s" % (name, runtime))
     sim("boot", udid, check=False)
     sim("bootstatus", udid, "-b", limit=600)
+    say("   đã khởi động máy ảo")
     sim("install", udid, app)
     prefs = os.path.join(sim("get_app_container", udid, bundle, "data"), "Library", "Preferences", bundle + ".plist")
     if seed:
@@ -118,6 +146,7 @@ def one(kind, app, bundle, seed, out):
     except RuntimeError:
         why(udid)
         raise
+    say("   đã mở app")
     time.sleep(40)
     if not alive(udid, bundle):
         bad.append(kind + ": app đã tắt sau khi mở")
@@ -125,6 +154,7 @@ def one(kind, app, bundle, seed, out):
     sim("launch", udid, "com.apple.Preferences", check=False)  # đưa game xuống nền để nó lưu
     time.sleep(6)
     sim("terminate", udid, bundle, check=False)
+    say("   đã tắt app")
     time.sleep(4)
     saved = {}
     if os.path.isfile(prefs):
