@@ -75,12 +75,13 @@ jobs:
 
       - name: Mở thử trên iPhone và iPad
         if: inputs.mode == 'sim'
+        timeout-minutes: 25
         run: |
           python3 scripts/web_smoke.py --app "$(ls -d "$RUNNER_TEMP"/sim/Build/Products/Release-iphonesimulator/App.app)" \
             --bundle "$BUNDLE_ID" --prefs app/ios-prefs.json --out "$RUNNER_TEMP/shots"
 
       - name: Build máy thật, không ký
-        if: inputs.mode == 'sim'
+        if: ${{ !cancelled() && inputs.mode == 'sim' }}
         working-directory: app/ios/App
         run: |
           set -o pipefail

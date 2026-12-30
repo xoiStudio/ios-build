@@ -7,6 +7,7 @@
   --check App.app --bundle ID   soát Info.plist: bundle id, iPhone + iPad, SDK iOS 27, trang, file Firebase
 """
 import argparse
+import glob
 import json
 import os
 import plistlib
@@ -44,20 +45,37 @@ def carried(saved, want):
     return [w for w in want if not re.search(w, text)]
 
 
-def sim(*args, check=True):
-    r = subprocess.run(["xcrun", "simctl", *args], capture_output=True, text=True)
-    if check and r.returncode:
-        raise SystemExit("simctl %s: %s" % (" ".join(args), r.stderr.strip()))
-    return r.stdout.strip()
+def sim(*args, check=True, limit=300):
+    t = time.time()
+    try:
+        r = subprocess.run(["xcrun", "simctl", *args], capture_output=True, text=True, timeout=limit)
+        code, out, err = r.returncode, r.stdout, r.stderr.strip()
+    except subprocess.TimeoutExpired:
+        code, out, err = 1, "", "quá %d giây" % limit
+    if time.time() - t > 20:
+        print("   simctl %s: %d giây" % (args[0], time.time() - t), flush=True)
+    if check and code:
+        raise RuntimeError("simctl %s: %s" % (" ".join(args), err))
+    return out.strip()
 
 
-def pick(kind):
-    """Máy ảo mới nhất có tên bắt đầu bằng kind, trên iOS mới nhất đang có loại máy đó."""
-    got = json.loads(sim("list", "devices", "available", "-j"))["devices"]
-    key = lambda r: [int(x) for x in re.findall(r"\d+", r.rsplit(".", 1)[-1])]
+def why(udid):
+    """App tắt hoặc không mở được: in nhật ký của app và báo cáo văng."""
+    log = sim("spawn", udid, "log", "show", "--last", "3m", "--style", "compact", "--predicate",
+              'process == "App" AND (messageType == error OR messageType == fault)', check=False)
+    print("\n".join(x[:300] for x in log.splitlines()[-40:]))
+    for f in sorted(glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/App*.ips")))[-2:]:
+        with open(f, encoding="utf-8", errors="replace") as h:
+            print(f + "\n" + h.read()[:3500])
+
+
+def pick(kind, got=None):
+    """Máy ảo đầu tiên có tên bắt đầu bằng kind, trên iOS mới nhất. Bỏ iPhone Duo: hai màn hình, simctl không biết chụp màn nào."""
+    got = got or json.loads(sim("list", "devices", "available", "-j"))["devices"]
+    key = lambda r: [int(x) for x in re.findall(r"\d+", r.rsplit(".", 1)[-1])[:2]]
     for runtime in sorted((r for r in got if "iOS" in r), key=key, reverse=True):
         for d in got[runtime]:
-            if d["name"].startswith(kind):
+            if d["name"].startswith(kind) and "Duo" not in d["name"]:
                 return d["udid"], d["name"], runtime.rsplit(".", 1)[-1]
     raise SystemExit("Không có máy ảo " + kind)
 
@@ -67,39 +85,56 @@ def alive(udid, bundle):
 
 
 def run(app, bundle, seed, out):
+    """Mỗi máy ảo một lượt; hỏng ở máy này vẫn thử máy kia, và luôn tắt máy ảo (để chạy là job CI treo ở khâu đóng)."""
     os.makedirs(out, exist_ok=True)
     bad = []
     for kind in ("iPhone", "iPad"):
-        udid, name, runtime = pick(kind)
-        print("== %s, %s" % (name, runtime), flush=True)
-        sim("boot", udid, check=False)
-        sim("bootstatus", udid, "-b")
-        sim("install", udid, app)
-        prefs = os.path.join(sim("get_app_container", udid, bundle, "data"), "Library", "Preferences", bundle + ".plist")
-        if seed:
-            os.makedirs(os.path.dirname(prefs), exist_ok=True)
-            with open(prefs, "wb") as h:
-                plistlib.dump(seed["prefs"], h)
+        try:
+            bad += one(kind, app, bundle, seed, out)
+        except RuntimeError as e:
+            bad.append("%s: %s" % (kind, e))
+        finally:
+            sim("shutdown", "all", check=False)
+    subprocess.run(["killall", "Simulator", "com.apple.CoreSimulator.CoreSimulatorService"], capture_output=True)
+    return bad
+
+
+def one(kind, app, bundle, seed, out):
+    bad = []
+    udid, name, runtime = pick(kind)
+    print("== %s, %s" % (name, runtime), flush=True)
+    sim("boot", udid, check=False)
+    sim("bootstatus", udid, "-b", limit=600)
+    sim("install", udid, app)
+    prefs = os.path.join(sim("get_app_container", udid, bundle, "data"), "Library", "Preferences", bundle + ".plist")
+    if seed:
+        os.makedirs(os.path.dirname(prefs), exist_ok=True)
+        with open(prefs, "wb") as h:
+            plistlib.dump(seed["prefs"], h)
+    try:
         sim("launch", udid, bundle)
-        for i, wait in enumerate((4, 16, 15)):
-            time.sleep(wait)
-            sim("io", udid, "screenshot", os.path.join(out, "%s-%d.png" % (kind, i + 1)))
-        if not alive(udid, bundle):
-            bad.append(kind + ": app đã tắt sau khi mở")
-        sim("launch", udid, "com.apple.Preferences", check=False)  # đưa game xuống nền để nó lưu
-        time.sleep(6)
-        sim("terminate", udid, bundle, check=False)
-        time.sleep(4)
-        saved = {}
-        if os.path.isfile(prefs):
-            with open(prefs, "rb") as h:
-                saved = plistlib.load(h)
-        print("   khoá lưu: " + ", ".join("%s (%d)" % (k, len(str(v))) for k, v in saved.items() if k.startswith(STORE)))
-        if seed:
-            if STORE + "unity.prefs" not in saved:
-                bad.append(kind + ": chưa chép PlayerPrefs của bản Unity")
-            bad += ["%s: bản lưu mới không có %s" % (kind, w) for w in carried(saved, seed["expect"])]
-        sim("shutdown", udid, check=False)
+    except RuntimeError:
+        why(udid)
+        raise
+    for i, wait in enumerate((4, 16, 15)):
+        time.sleep(wait)
+        sim("io", udid, "screenshot", os.path.join(out, "%s-%d.png" % (kind, i + 1)))
+    if not alive(udid, bundle):
+        bad.append(kind + ": app đã tắt sau khi mở")
+        why(udid)
+    sim("launch", udid, "com.apple.Preferences", check=False)  # đưa game xuống nền để nó lưu
+    time.sleep(6)
+    sim("terminate", udid, bundle, check=False)
+    time.sleep(4)
+    saved = {}
+    if os.path.isfile(prefs):
+        with open(prefs, "rb") as h:
+            saved = plistlib.load(h)
+    print("   khoá lưu: " + ", ".join("%s (%d)" % (k, len(str(v))) for k, v in saved.items() if k.startswith(STORE)))
+    if seed:
+        if STORE + "unity.prefs" not in saved:
+            bad.append(kind + ": chưa chép PlayerPrefs của bản Unity")
+        bad += ["%s: bản lưu mới không có %s" % (kind, w) for w in carried(saved, seed["expect"])]
     return bad
 
 
