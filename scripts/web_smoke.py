@@ -39,8 +39,23 @@ def calm(stop):
     while not stop.wait(3):
         got = subprocess.run(["pgrep", "-f", "WebKit.WebContent|WebKit.GPU|/App.app/App"], capture_output=True, text=True).stdout.split()
         for pid in got:
-            subprocess.run(["sudo", "-n", "taskpolicy", "-b", "-p", pid], capture_output=True)
-            subprocess.run(["sudo", "-n", "renice", "20", "-p", pid], capture_output=True)
+            subprocess.run(["sudo", "-n", "renice", "15", "-p", pid], capture_output=True)
+
+
+def settle(limit=480, under=20):
+    """Máy ảo vừa khởi động lập chỉ mục, tải máy lên mấy trăm: mở game lúc đó là game không được chạy, runner thì đuối. Đợi tải xuống."""
+    end = time.time() + limit
+    while os.getloadavg()[0] > under and time.time() < end:
+        time.sleep(10)
+    say("   máy đã lắng" if time.time() < end else "   chờ máy lắng quá %d giây" % limit)
+
+
+def read_plist(path):
+    try:
+        with open(path, "rb") as h:
+            return plistlib.load(h)
+    except (OSError, ValueError):
+        return {}
 
 
 def info(app):
@@ -85,8 +100,8 @@ def sim(*args, check=True, limit=600):
 
 def why(udid):
     """App tắt hoặc không mở được: in nhật ký của app và báo cáo văng."""
-    log = sim("spawn", udid, "log", "show", "--last", "3m", "--style", "compact", "--predicate",
-              'process == "App" AND (messageType == error OR messageType == fault)', check=False)
+    log = sim("spawn", udid, "log", "show", "--last", "10m", "--style", "compact", "--predicate",
+              '(process == "App" OR process BEGINSWITH "com.apple.WebKit") AND (messageType == error OR messageType == fault)', check=False)
     print("\n".join(x[:300] for x in log.splitlines()[-40:]))
     for f in sorted(glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/App*.ips")))[-2:]:
         with open(f, encoding="utf-8", errors="replace") as h:
@@ -135,7 +150,9 @@ def one(kind, app, bundle, seed, out):
     sim("boot", udid, check=False)
     sim("bootstatus", udid, "-b", limit=600)
     say("   đã khởi động máy ảo")
+    settle()
     sim("install", udid, app)
+    settle()
     prefs = os.path.join(sim("get_app_container", udid, bundle, "data"), "Library", "Preferences", bundle + ".plist")
     if seed:
         os.makedirs(os.path.dirname(prefs), exist_ok=True)
@@ -147,7 +164,13 @@ def one(kind, app, bundle, seed, out):
         why(udid)
         raise
     say("   đã mở app")
-    time.sleep(40)
+    end = time.time() + 420  # máy ảo rất chậm: đợi tới khi game tự lưu bản mới, không đếm giây cứng
+    while time.time() < end:
+        time.sleep(20)
+        got = read_plist(prefs)
+        if not alive(udid, bundle) or (seed and not carried(got, seed["expect"])) or (not seed and time.time() > end - 360):
+            break
+    say("   game đã chạy, khoá lưu: " + ", ".join(k for k in read_plist(prefs) if k.startswith(STORE)))
     if not alive(udid, bundle):
         bad.append(kind + ": app đã tắt sau khi mở")
         why(udid)
@@ -156,20 +179,20 @@ def one(kind, app, bundle, seed, out):
     sim("terminate", udid, bundle, check=False)
     say("   đã tắt app")
     time.sleep(4)
-    saved = {}
-    if os.path.isfile(prefs):
-        with open(prefs, "rb") as h:
-            saved = plistlib.load(h)
+    saved = read_plist(prefs)
     print("   khoá lưu: " + ", ".join("%s (%d)" % (k, len(str(v))) for k, v in saved.items() if k.startswith(STORE)))
     if seed:
         if STORE + "unity.prefs" not in saved:
             bad.append(kind + ": chưa chép PlayerPrefs của bản Unity")
-        bad += ["%s: bản lưu mới không có %s" % (kind, w) for w in carried(saved, seed["expect"])]
+        lost = carried(saved, seed["expect"])
+        bad += ["%s: bản lưu mới không có %s" % (kind, w) for w in lost]
+        if lost:
+            why(udid)
     if kind == "iPad":  # một tấm iPhone là đủ soi; giữ game chạy thêm trên iPad từng làm runner mất kết nối
         return bad
     try:  # chụp sau cùng: máy ảo trên CI rất chậm, có lần lệnh chụp quá 10 phút. App sống và bản lưu ở trên mới là cổng
         sim("launch", udid, bundle)
-        time.sleep(30)
+        time.sleep(90)
         sim("io", udid, "screenshot", os.path.join(out, kind + ".png"))
     except RuntimeError as e:
         print("::warning::%s: KHÔNG có ảnh, chưa soi được hình (%s)" % (kind, e), flush=True)

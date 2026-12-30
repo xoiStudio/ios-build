@@ -85,7 +85,7 @@ jobs:
 
       - name: Mở thử trên iPhone và iPad
         if: ${{ !cancelled() && inputs.mode == 'sim' }}  # sau cùng: game chạy trên máy ảo không có GPU, có lần runner đuối tới mất kết nối
-        timeout-minutes: 60
+        timeout-minutes: 90
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
