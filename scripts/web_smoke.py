@@ -18,18 +18,20 @@ import threading
 import time
 
 STORE = "CapacitorStorage."
-START, NOTES = time.time(), []
+START, NOTES, NOTE_FILE = time.time(), [], "tien-do.txt"
 
 
 def say(text):
-    """In ra, và chép tiến độ vào ghi chú của Release nguồn: runner mất kết nối là mất sạch log, chỉ còn chỗ này biết nó dừng ở đâu."""
+    """In ra, và chép tiến độ vào tien-do-<máy>.txt của Release nguồn: runner mất kết nối là mất sạch log, chỉ còn chỗ này biết nó dừng ở đâu."""
     print(text, flush=True)
     tag, repo = os.environ.get("TAG"), os.environ.get("GITHUB_REPOSITORY")
     if not (tag and repo and os.environ.get("GH_TOKEN")):
         return
     NOTES.append("%4d giây · tải %.1f · %s" % (time.time() - START, os.getloadavg()[0], text.strip()))
     try:
-        subprocess.run(["gh", "release", "edit", tag, "--repo", repo, "--notes", "\n".join(NOTES)], capture_output=True, timeout=40)
+        with open(NOTE_FILE, "w", encoding="utf-8") as h:
+            h.write("\n".join(NOTES) + "\n")
+        subprocess.run(["gh", "release", "upload", tag, NOTE_FILE, "--repo", repo, "--clobber"], capture_output=True, timeout=40)
     except (OSError, subprocess.TimeoutExpired):
         pass
 
@@ -123,13 +125,13 @@ def alive(udid, bundle):
     return bundle in sim("spawn", udid, "launchctl", "list", check=False)
 
 
-def run(app, bundle, seed, out):
+def run(app, bundle, seed, out, kinds=("iPhone", "iPad")):
     """Mỗi máy ảo một lượt; hỏng ở máy này vẫn thử máy kia, và luôn tắt máy ảo (để chạy là job CI treo ở khâu đóng)."""
     os.makedirs(out, exist_ok=True)
     bad, stop = [], threading.Event()
     subprocess.run(["killall", "xcodebuild", "XCBBuildService", "SWBBuildService", "SourceKitService"], capture_output=True)
     threading.Thread(target=calm, args=(stop,), daemon=True).start()
-    for kind in ("iPhone", "iPad"):
+    for kind in kinds:
         try:
             got = one(kind, app, bundle, seed, out)
             say("   " + ("; ".join(got) or "đạt"))
@@ -152,7 +154,7 @@ def one(kind, app, bundle, seed, out):
     say("   đã khởi động máy ảo")
     settle()
     sim("install", udid, app)
-    settle()
+    settle(240)
     prefs = os.path.join(sim("get_app_container", udid, bundle, "data"), "Library", "Preferences", bundle + ".plist")
     if seed:
         os.makedirs(os.path.dirname(prefs), exist_ok=True)
@@ -174,8 +176,9 @@ def one(kind, app, bundle, seed, out):
     if not alive(udid, bundle):
         bad.append(kind + ": app đã tắt sau khi mở")
         why(udid)
-    sim("launch", udid, "com.apple.Preferences", check=False)  # đưa game xuống nền để nó lưu
-    time.sleep(6)
+    if not seed or carried(read_plist(prefs), seed["expect"]):  # đã lưu đủ thì tắt ngay: game chạy thêm trên máy ảo là runner đuối
+        sim("launch", udid, "com.apple.Preferences", check=False)  # đưa game xuống nền để nó lưu
+        time.sleep(6)
     sim("terminate", udid, bundle, check=False)
     say("   đã tắt app")
     time.sleep(4)
@@ -205,8 +208,12 @@ def main():
     p.add_argument("--check")
     p.add_argument("--bundle", required=True)
     p.add_argument("--prefs")
+    p.add_argument("--kind", choices=("iPhone", "iPad"), help="chỉ thử một máy ảo")
     p.add_argument("--out", default="shots")
     a = p.parse_args()
+    if a.kind:
+        global NOTE_FILE
+        NOTE_FILE = "tien-do-%s.txt" % a.kind
     app = a.app or a.check
     d, bad = info(app), faults(app, a.bundle)
     print("%s %s (%s), %s" % (d.get("CFBundleIdentifier"), d.get("CFBundleShortVersionString"), d.get("CFBundleVersion"), d.get("DTSDKName")))
@@ -215,7 +222,7 @@ def main():
         if a.prefs and os.path.isfile(a.prefs):
             with open(a.prefs, encoding="utf-8") as h:
                 seed = json.load(h)
-        bad += run(app, a.bundle, seed, a.out)
+        bad += run(app, a.bundle, seed, a.out, (a.kind,) if a.kind else ("iPhone", "iPad"))
     for b in bad:
         print("::error::" + b)
     print("HỎNG" if bad else "ĐẠT")
