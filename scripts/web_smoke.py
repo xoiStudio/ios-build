@@ -118,8 +118,7 @@ def one(kind, app, bundle, seed, out):
     except RuntimeError:
         why(udid)
         raise
-    time.sleep(40)  # máy ảo trên CI chậm: mỗi lệnh simctl 1–4 phút khi game đang chạy, nên chỉ chụp một tấm
-    sim("io", udid, "screenshot", os.path.join(out, kind + ".png"))
+    time.sleep(40)
     if not alive(udid, bundle):
         bad.append(kind + ": app đã tắt sau khi mở")
         why(udid)
@@ -136,6 +135,12 @@ def one(kind, app, bundle, seed, out):
         if STORE + "unity.prefs" not in saved:
             bad.append(kind + ": chưa chép PlayerPrefs của bản Unity")
         bad += ["%s: bản lưu mới không có %s" % (kind, w) for w in carried(saved, seed["expect"])]
+    try:  # chụp sau cùng: máy ảo trên CI rất chậm, có lần lệnh chụp quá 10 phút. App sống và bản lưu ở trên mới là cổng
+        sim("launch", udid, bundle)
+        time.sleep(30)
+        sim("io", udid, "screenshot", os.path.join(out, kind + ".png"))
+    except RuntimeError as e:
+        print("::warning::%s: KHÔNG có ảnh, chưa soi được hình (%s)" % (kind, e), flush=True)
     return bad
 
 
