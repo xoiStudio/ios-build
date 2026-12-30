@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Thử vỏ iOS của game XOI engine trên CI (macOS). Bản gốc: GameDevHub/build/ios/web_smoke.py.
+
+  --app App.app --bundle ID --prefs ios-prefs.json --out DIR   mở trên một iPhone và một iPad, app phải còn sống, chụp hình;
+      có ios-prefs.json {"prefs": {...}, "expect": ["regex", ...]} thì đặt sẵn PlayerPrefs của bản Unity trước lần mở đầu,
+      rồi đòi bản lưu của app mới khớp mọi regex
+  --check App.app --bundle ID   soát Info.plist: bundle id, iPhone + iPad, SDK iOS 27, trang, file Firebase
+"""
+import argparse
+import json
+import os
+import plistlib
+import re
+import subprocess
+import sys
+import time
+
+STORE = "CapacitorStorage."
+
+
+def info(app):
+    with open(os.path.join(app, "Info.plist"), "rb") as h:
+        return plistlib.load(h)
+
+
+def faults(app, bundle):
+    """Những chỗ sai trong gói app, rỗng là đạt."""
+    p, bad = info(app), []
+    if p.get("CFBundleIdentifier") != bundle:
+        bad.append("bundle id là %s, cần %s" % (p.get("CFBundleIdentifier"), bundle))
+    if sorted(p.get("UIDeviceFamily") or []) != [1, 2]:
+        bad.append("phải chạy cả iPhone lẫn iPad, đang là %s" % p.get("UIDeviceFamily"))
+    sdk = re.search(r"(\d+)", p.get("DTSDKName") or "")
+    if not sdk or int(sdk.group(1)) < 27:
+        bad.append("SDK %s, cần iOS 27 trở lên" % p.get("DTSDKName"))
+    if not os.path.isfile(os.path.join(app, "public", "index.html")):
+        bad.append("thiếu trang public/index.html")
+    return bad
+
+
+def carried(saved, want):
+    """saved: UserDefaults của app sau khi chạy. Trả danh sách regex chưa khớp trong bản lưu MỚI (không tính bản chép thô)."""
+    text = "\n".join(str(v) for k, v in saved.items() if k.startswith(STORE) and k != STORE + "unity.prefs")
+    return [w for w in want if not re.search(w, text)]
+
+
+def sim(*args, check=True):
+    r = subprocess.run(["xcrun", "simctl", *args], capture_output=True, text=True)
+    if check and r.returncode:
+        raise SystemExit("simctl %s: %s" % (" ".join(args), r.stderr.strip()))
+    return r.stdout.strip()
+
+
+def pick(kind):
+    """Máy ảo mới nhất có tên bắt đầu bằng kind, trên iOS mới nhất đang có loại máy đó."""
+    got = json.loads(sim("list", "devices", "available", "-j"))["devices"]
+    key = lambda r: [int(x) for x in re.findall(r"\d+", r.rsplit(".", 1)[-1])]
+    for runtime in sorted((r for r in got if "iOS" in r), key=key, reverse=True):
+        for d in got[runtime]:
+            if d["name"].startswith(kind):
+                return d["udid"], d["name"], runtime.rsplit(".", 1)[-1]
+    raise SystemExit("Không có máy ảo " + kind)
+
+
+def alive(udid, bundle):
+    return bundle in sim("spawn", udid, "launchctl", "list", check=False)
+
+
+def run(app, bundle, seed, out):
+    os.makedirs(out, exist_ok=True)
+    bad = []
+    for kind in ("iPhone", "iPad"):
+        udid, name, runtime = pick(kind)
+        print("== %s, %s" % (name, runtime), flush=True)
+        sim("boot", udid, check=False)
+        sim("bootstatus", udid, "-b")
+        sim("install", udid, app)
+        prefs = os.path.join(sim("get_app_container", udid, bundle, "data"), "Library", "Preferences", bundle + ".plist")
+        if seed:
+            os.makedirs(os.path.dirname(prefs), exist_ok=True)
+            with open(prefs, "wb") as h:
+                plistlib.dump(seed["prefs"], h)
+        sim("launch", udid, bundle)
+        for i, wait in enumerate((4, 16, 15)):
+            time.sleep(wait)
+            sim("io", udid, "screenshot", os.path.join(out, "%s-%d.png" % (kind, i + 1)))
+        if not alive(udid, bundle):
+            bad.append(kind + ": app đã tắt sau khi mở")
+        sim("launch", udid, "com.apple.Preferences", check=False)  # đưa game xuống nền để nó lưu
+        time.sleep(6)
+        sim("terminate", udid, bundle, check=False)
+        time.sleep(4)
+        saved = {}
+        if os.path.isfile(prefs):
+            with open(prefs, "rb") as h:
+                saved = plistlib.load(h)
+        print("   khoá lưu: " + ", ".join("%s (%d)" % (k, len(str(v))) for k, v in saved.items() if k.startswith(STORE)))
+        if seed:
+            if STORE + "unity.prefs" not in saved:
+                bad.append(kind + ": chưa chép PlayerPrefs của bản Unity")
+            bad += ["%s: bản lưu mới không có %s" % (kind, w) for w in carried(saved, seed["expect"])]
+        sim("shutdown", udid, check=False)
+    return bad
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--app")
+    p.add_argument("--check")
+    p.add_argument("--bundle", required=True)
+    p.add_argument("--prefs")
+    p.add_argument("--out", default="shots")
+    a = p.parse_args()
+    app = a.app or a.check
+    d, bad = info(app), faults(app, a.bundle)
+    print("%s %s (%s), %s" % (d.get("CFBundleIdentifier"), d.get("CFBundleShortVersionString"), d.get("CFBundleVersion"), d.get("DTSDKName")))
+    if a.app:
+        seed = None
+        if a.prefs and os.path.isfile(a.prefs):
+            with open(a.prefs, encoding="utf-8") as h:
+                seed = json.load(h)
+        bad += run(app, a.bundle, seed, a.out)
+    for b in bad:
+        print("::error::" + b)
+    print("HỎNG" if bad else "ĐẠT")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

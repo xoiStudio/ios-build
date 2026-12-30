@@ -1,0 +1,153 @@
+# Build iOS cho game XOI engine (web-kit + Capacitor 9, gói Swift Package) trên máy Mac của GitHub.
+# BẢN GỐC ở GameDevHub/build/ios/web.yml, đẩy sang repo CI bằng `gdh ios install-workflow`. Đừng sửa thẳng trên repo CI.
+# Game Unity và app Capacitor cũ (CocoaPods) vẫn dùng ios.yml; file này tách riêng vì Capacitor 9 cần Xcode 27.
+#
+# `gdh ios push <game>` gói sẵn vỏ (trang đã dựng ở www/, ios/ đã vá bằng gdh web shell) thành ios-web.tar.gz rồi chạy:
+#   sim     mặc định: build cho simulator, mở thử trên iPhone + iPad, thử chuyển tiến trình bản Unity; build máy thật KHÔNG ký
+#   sign    build ký, kiểm chữ ký, KHÔNG tải lên. Trang phải có dấu xoi-checked (checklist đủ)
+#   testflight  như sign rồi tải lên App Store Connect (TestFlight) và gửi dSYM cho Crashlytics
+name: iOS web
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag của Release chứa ios-web.tar.gz"
+        required: true
+      bundle_id:
+        description: "Bundle id của game"
+        required: true
+      mode:
+        description: "sim = không ký, mở thử | sign = ký, không tải lên | testflight = ký + tải lên"
+        type: choice
+        options: [sim, sign, testflight]
+        default: sim
+
+run-name: "iOS web ${{ inputs.mode }} ${{ inputs.bundle_id }} · ${{ inputs.tag }}"
+
+permissions:
+  contents: write # xoá Release nguồn khi xong
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      BUNDLE_ID: ${{ inputs.bundle_id }}
+      MODE: ${{ inputs.mode }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tải vỏ app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern ios-web.tar.gz
+          mkdir app && tar -xzf ios-web.tar.gz -C app && rm ios-web.tar.gz
+
+      - name: Chặn bản chưa qua checklist
+        if: inputs.mode != 'sim'
+        run: |
+          grep -q 'xoi-checked' app/www/index.html || { echo "::error::Trang là bản thử (thiếu dấu xoi-checked): không ký."; exit 1; }
+
+      - name: Chọn Xcode mới nhất (bỏ beta, RC)
+        run: |
+          XCODE=$(find /Applications -maxdepth 1 -type d -name 'Xcode_*.app' | grep -viE 'beta|candidate' | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version; node -v
+
+      - name: npm ci, cap sync ios
+        working-directory: app
+        run: |
+          npm ci --no-audit --no-fund
+          npx cap sync ios
+          cat ios/App/CapApp-SPM/Package.swift
+
+      - name: Build simulator
+        if: inputs.mode == 'sim'
+        working-directory: app/ios/App
+        run: |
+          set -o pipefail
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/sim" \
+            CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/sim.log" 2>&1
+
+      - name: Mở thử trên iPhone và iPad
+        if: inputs.mode == 'sim'
+        run: |
+          python3 scripts/web_smoke.py --app "$(ls -d "$RUNNER_TEMP"/sim/Build/Products/Release-iphonesimulator/App.app)" \
+            --bundle "$BUNDLE_ID" --prefs app/ios-prefs.json --out "$RUNNER_TEMP/shots"
+
+      - name: Build máy thật, không ký
+        if: inputs.mode == 'sim'
+        working-directory: app/ios/App
+        run: |
+          set -o pipefail
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dev" \
+            CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/dev.log" 2>&1
+          python3 "$GITHUB_WORKSPACE/scripts/web_smoke.py" --check "$RUNNER_TEMP/dev/Build/Products/Release-iphoneos/App.app" --bundle "$BUNDLE_ID"
+
+      - name: Ký (codemagic-cli-tools, chứng chỉ thường)
+        if: inputs.mode != 'sim'
+        working-directory: app/ios/App
+        env:
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.ASC_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.ASC_KEY_P8 }}
+          CERT_PRIVATE_KEY: ${{ secrets.CERT_PRIVATE_KEY }}
+        run: |
+          set -e
+          python3 -m venv "$RUNNER_TEMP/venv" && source "$RUNNER_TEMP/venv/bin/activate"
+          pip install -q codemagic-cli-tools
+          printf '%s' "$CERT_PRIVATE_KEY" > "$RUNNER_TEMP/cert_key"
+          keychain initialize
+          # KHÔNG thu hồi chứng chỉ sau build (ITMS-90035), KHÔNG cloud signing: xem README
+          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE \
+            --certificate-key=@file:"$RUNNER_TEMP/cert_key" --create
+          keychain add-certificates
+          xcode-project use-profiles --project App.xcodeproj
+          xcode-project build-ipa --project App.xcodeproj --scheme App
+          IPA=$(ls "$PWD"/build/ios/ipa/*.ipa)
+          unzip -q "$IPA" -d "$RUNNER_TEMP/ipa"
+          APP=$(ls -d "$RUNNER_TEMP"/ipa/Payload/*.app)
+          codesign --verify --deep --strict "$APP"
+          python3 "$GITHUB_WORKSPACE/scripts/web_smoke.py" --check "$APP" --bundle "$BUNDLE_ID"
+          if [ "$MODE" != testflight ]; then echo "Chỉ ký thử, không tải lên."; exit 0; fi
+          app-store-connect publish --path "$IPA"
+
+      - name: Gửi dSYM cho Crashlytics
+        if: inputs.mode == 'testflight'
+        continue-on-error: true
+        working-directory: app/ios/App
+        run: |
+          UP=$(find ~/Library/Developer/Xcode/DerivedData -path '*firebase-ios-sdk/Crashlytics/upload-symbols' | head -1)
+          SYM=$(find ~/Library/Developer/Xcode/Archives build -type d -name dSYMs | head -1)
+          [ -n "$UP" ] && [ -n "$SYM" ] && [ -f App/GoogleService-Info.plist ] || { echo "Không có Crashlytics hoặc dSYM."; exit 0; }
+          "$UP" -gsp App/GoogleService-Info.plist -p ios "$SYM"
+
+      - name: In dòng lỗi của xcodebuild
+        if: failure()
+        run: |
+          for f in "$RUNNER_TEMP"/*.log /tmp/xcodebuild_logs/*.log; do [ -f "$f" ] || continue
+            echo "== $f"; grep -E -A3 'error:|^ld: |Undefined symbol|BUILD FAILED|ARCHIVE FAILED' "$f" | cut -c1-600 | tail -120; done || true
+
+      - name: Giữ ảnh chụp và bản khoá gói Swift
+        if: always() && inputs.mode == 'sim'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-web
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/shots
+            app/ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+      - name: Dọn khoá và Release nguồn (repo CI công khai)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf ~/.appstoreconnect "$RUNNER_TEMP/cert_key"
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
