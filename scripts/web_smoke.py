@@ -135,6 +135,8 @@ def one(kind, app, bundle, seed, out):
         if STORE + "unity.prefs" not in saved:
             bad.append(kind + ": chưa chép PlayerPrefs của bản Unity")
         bad += ["%s: bản lưu mới không có %s" % (kind, w) for w in carried(saved, seed["expect"])]
+    if kind == "iPad":  # một tấm iPhone là đủ soi; giữ game chạy thêm trên iPad từng làm runner mất kết nối
+        return bad
     try:  # chụp sau cùng: máy ảo trên CI rất chậm, có lần lệnh chụp quá 10 phút. App sống và bản lưu ở trên mới là cổng
         sim("launch", udid, bundle)
         time.sleep(30)

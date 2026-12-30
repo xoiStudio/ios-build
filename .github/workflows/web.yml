@@ -73,13 +73,6 @@ jobs:
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/sim" \
             CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/sim.log" 2>&1
 
-      - name: Mở thử trên iPhone và iPad
-        if: inputs.mode == 'sim'
-        timeout-minutes: 60
-        run: |
-          python3 scripts/web_smoke.py --app "$(ls -d "$RUNNER_TEMP"/sim/Build/Products/Release-iphonesimulator/App.app)" \
-            --bundle "$BUNDLE_ID" --prefs app/ios-prefs.json --out "$RUNNER_TEMP/shots"
-
       - name: Build máy thật, không ký
         if: ${{ !cancelled() && inputs.mode == 'sim' }}
         working-directory: app/ios/App
@@ -89,6 +82,13 @@ jobs:
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dev" \
             CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/dev.log" 2>&1
           python3 "$GITHUB_WORKSPACE/scripts/web_smoke.py" --check "$RUNNER_TEMP/dev/Build/Products/Release-iphoneos/App.app" --bundle "$BUNDLE_ID"
+
+      - name: Mở thử trên iPhone và iPad
+        if: ${{ !cancelled() && inputs.mode == 'sim' }}  # sau cùng: game chạy trên máy ảo không có GPU, có lần runner đuối tới mất kết nối
+        timeout-minutes: 60
+        run: |
+          python3 scripts/web_smoke.py --app "$(ls -d "$RUNNER_TEMP"/sim/Build/Products/Release-iphonesimulator/App.app)" \
+            --bundle "$BUNDLE_ID" --prefs app/ios-prefs.json --out "$RUNNER_TEMP/shots"
 
       - name: Ký (codemagic-cli-tools, chứng chỉ thường)
         if: inputs.mode != 'sim'
