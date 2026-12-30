@@ -45,7 +45,7 @@ def carried(saved, want):
     return [w for w in want if not re.search(w, text)]
 
 
-def sim(*args, check=True, limit=300):
+def sim(*args, check=True, limit=600):
     t = time.time()
     try:
         r = subprocess.run(["xcrun", "simctl", *args], capture_output=True, text=True, timeout=limit)
@@ -90,7 +90,9 @@ def run(app, bundle, seed, out):
     bad = []
     for kind in ("iPhone", "iPad"):
         try:
-            bad += one(kind, app, bundle, seed, out)
+            got = one(kind, app, bundle, seed, out)
+            print("   " + ("; ".join(got) or "đạt"), flush=True)
+            bad += got
         except RuntimeError as e:
             bad.append("%s: %s" % (kind, e))
         finally:
@@ -116,9 +118,8 @@ def one(kind, app, bundle, seed, out):
     except RuntimeError:
         why(udid)
         raise
-    for i, wait in enumerate((4, 16, 15)):
-        time.sleep(wait)
-        sim("io", udid, "screenshot", os.path.join(out, "%s-%d.png" % (kind, i + 1)))
+    time.sleep(40)  # máy ảo trên CI chậm: mỗi lệnh simctl 1–4 phút khi game đang chạy, nên chỉ chụp một tấm
+    sim("io", udid, "screenshot", os.path.join(out, kind + ".png"))
     if not alive(udid, bundle):
         bad.append(kind + ": app đã tắt sau khi mở")
         why(udid)
