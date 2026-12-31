@@ -62,6 +62,17 @@ jobs:
           XCODE=$(find /Applications -maxdepth 1 -type d -name 'Xcode_*.app' | grep -viE 'beta|candidate' | sort -V | tail -1)
           sudo xcode-select -s "$XCODE"
           xcodebuild -version; node -v
+          echo "XCODE_BUILD=$(xcodebuild -version | awk '/Build version/{print $3}')" >> "$GITHUB_ENV"
+
+      # Chỉ nhớ MÃ NGUỒN gói Swift đã tải (Firebase, AdMob: ~110 giây mỗi lượt). SwiftPM soi lại mã commit và checksum theo Package.resolved.
+      # Không nhớ sản phẩm biên dịch hay trang game: bản lên store luôn biên dịch từ đầu.
+      - name: Nhớ mã nguồn gói Swift
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-${{ env.XCODE_BUILD }}-${{ hashFiles('app/ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'app/package-lock.json') }}
+          restore-keys: spm-${{ env.XCODE_BUILD }}-
 
       - name: npm ci, cap sync ios
         working-directory: app
